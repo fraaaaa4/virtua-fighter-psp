@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <malloc.h>
+#include "store.h"
 #ifdef __PSP__
 #include <psputils.h>
 #endif
@@ -27,7 +28,7 @@ void (*on_segment)(uint32_t, bool) = nullptr;
 
 namespace {
 
-enum { HASH = 2048, CODE_BYTES = 3 << 20 };
+enum { HASH = 2048, CODE_BYTES = 3 << 20, CODE_BYTES_SMALL = 3 << 19 };  // (an hour of play makes about 1 MB)
 struct entry { uint32_t pc; uint32_t *code; };
 struct context {
 	int cyc; int stolen; int force; int inside; int pad[4];
@@ -38,7 +39,12 @@ model1 *board;
 v60_device *cpu;
 uint32_t *R;
 uint8_t *F;                              // CY OV S Z
-alignas(64) uint32_t room[CODE_BYTES / 4];           // (in the program: its jumps reach only their own 256 MB)
+#ifdef __PSP__
+uint32_t *room;                          // (all of the console's memory is within a jump's reach)
+#else
+alignas(64) uint32_t room[CODE_BYTES / 4];  // (in the program: its jumps reach only their own 256 MB)
+#endif
+uint32_t code_bytes = CODE_BYTES;
 uint32_t *buf, *p, *buf_end;
 uint32_t *code_exit, *code_disp, *code_exec, *code_rd[3], *code_wr[3];
 uint32_t *safe;                           // instructions from here on may be moved into a delay slot
@@ -822,11 +828,15 @@ uint32_t *translate(uint32_t start)
 void start_code()
 {
 	for (const opdesc &d : table12) by_op[d.op] = &d;
+	code_bytes = store::small ? CODE_BYTES_SMALL : CODE_BYTES;
+#ifdef __PSP__
+	if (!room) room = static_cast<uint32_t *>(memalign(64, code_bytes));
+#endif
 	buf = room;
 #ifdef VF_LOCKSTEP
 	mprotect(reinterpret_cast<void *>(uintptr_t(room) & ~4095u), sizeof room + 8192, PROT_READ | PROT_WRITE | PROT_EXEC);
 #endif
-	p = buf, buf_end = buf + CODE_BYTES / 4;
+	p = buf, buf_end = buf + code_bytes / 4;
 	memset(blocks, 0, sizeof blocks), memset(links, 0, sizeof links), memset(&ctx, 0, sizeof ctx);
 	for (entry &e : ctx.hash) e.pc = ~0u;
 	st = {};
@@ -899,6 +909,10 @@ void run(int n)
 	if (interpret) { cpu->run(n); return; }
 	ctx.cyc += n;
 	while (ctx.cyc > 0) {
+		if (p + 32768 > buf_end) {           // full: from the beginning again
+			const int left = ctx.cyc;
+			start_code(), ctx.cyc = left;
+		}
 		if (cpu->irq_line_up()) {
 			R[32] &= 0xffffff;
 			const bool t = cpu->service_irq();

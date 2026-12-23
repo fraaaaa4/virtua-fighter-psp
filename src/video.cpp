@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <malloc.h>
+#include "store.h"
 #include <algorithm>
 #include "transform.h"
 #ifdef __PSP__
@@ -232,7 +233,7 @@ int length_of(const uint32_t* poly, uint32_t at, uint32_t end) {
     model_len& m = lens[(at ^ at >> 10) & 1023];
     if (m.at == at) return m.n;
     int n = 0;
-    for (uint32_t a = at; a + 10 <= end && (poly[a] & 3) && n < 4000; a += 10) n++;
+    for (uint32_t a = at; a + 10 <= end && ((poly ? poly[a] : *store::polygons(a, 1)) & 3) && n < 4000; a += 10) n++;
     m.at = at, m.n = n;
     return n;
 }
@@ -611,7 +612,7 @@ void place(const model1& m, uint32_t tex, uint32_t at, uint32_t size, const floa
     if (tex < 0x3f800 || tex >= 0xa0000 || size >= 0x1000000)
         return;  // (a model's first polygon often steps from one before the start)
     const bool rom = !(at & 0x800000);
-    const uint32_t* poly = rom ? m.m_rom.polygons : poly_ram;
+    const uint32_t* poly = rom ? m.m_rom.polygons : poly_ram;  // (0: they are on the memory stick)
     const uint32_t end = uint32_t(rom ? m.m_rom.polygon_words : poly_ram_words);
     at &= 0x7fffff;
     if (at + 6 > end) return;
@@ -622,8 +623,9 @@ void place(const model1& m, uint32_t tex, uint32_t at, uint32_t size, const floa
     projection pr;
     pr.cx = 16 * scr.ax * (view.xc + view.viewx - CENTRE_X), pr.fx = 16 * scr.ax * view.zoomx;
     pr.cy = 16 * scr.ay * (view.yc - view.viewy - CENTRE_Y), pr.fy = -16 * scr.ay * view.zoomy;
-    const mesh::model* g =
-        rom && n_inst < MAX_INST ? mesh::get(poly, at, n, tex, tgp_ram + (int(tex) - 0x40000), budget) : nullptr;
+    const mesh::model* g = rom && n_inst < MAX_INST ? mesh::find(at, n, tex) : nullptr;
+    const auto shape = [&] { return poly ? poly : store::polygons(at, uint32_t(6 + n * 10)) - at; };
+    if (!g && rom && n_inst < MAX_INST) g = mesh::get(shape(), at, n, tex, tgp_ram + (int(tex) - 0x40000), budget);
     if (g) {
         const float x = mat[0] * g->cx + mat[3] * g->cy + mat[6] * g->cz + mat[9],
                     y = mat[1] * g->cx + mat[4] * g->cy + mat[7] * g->cz + mat[10],
@@ -652,12 +654,12 @@ void place(const model1& m, uint32_t tex, uint32_t at, uint32_t size, const floa
                 }
                 insts[n_inst++] = {g, mat, uint8_t(n_dirs - 1), uint8_t(n_eyes - 1)};
                 now.quads += n;
-                if (g->kinds & 2) object(tex, poly, at, n, mat, pr, true);
+                if (g->kinds & 2) object(tex, shape(), at, n, mat, pr, true);
                 return;
             }
         }
     }
-    object(tex, poly, at, n, mat, pr, false);
+    object(tex, shape(), at, n, mat, pr, false);
 }
 
 void set_window(int x1, int x2, int y1, int y2)  // in the board's pixels

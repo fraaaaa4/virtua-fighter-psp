@@ -4,6 +4,7 @@
 #include "board.h"
 #include "layers.h"
 #include <malloc.h>
+#include "store.h"
 #include <cstdlib>
 #include <algorithm>
 #ifdef __PSP__
@@ -180,6 +181,7 @@ uint32_t column(const uint16_t* e, int step, int rows) {
 }  // (its first row the game may write over)
 void read_skies(const model1& m) {
     const auto at = [&](uint32_t a) -> const uint8_t* {
+        if (a >= 0x1000000 && store::small) return store::bank_page((a - 0x1000000) >> 16) + (a & 0xffff);
         return a >= 0x1000000 ? m.m_rom.banks + (a - 0x1000000) : m.m_rom.romx + (a - 0x200000);
     };
     const auto r32 = [&](uint32_t a) {
@@ -237,7 +239,7 @@ void read_skies(const model1& m) {
 }
 inline int middle_of(const model1& m) {
     return (((-m.m_tile_ram[0x5000 + SKY_MAP]) & 511) >> 3) + 31;
-}                               // the map's column in the middle of the screen, 31-94
+}  // the map's column in the middle of the screen, 31-94
 void find_sky(const model1& m)  // which panorama, and which of its columns (sky_c) is column sky_x of the map
 {
     if (sky_seen == map_gen[SKY_MAP]) return;

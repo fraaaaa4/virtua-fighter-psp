@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <zlib.h>
+#include "store.h"
 
 namespace {
 enum how { RAW, BYTE16, WORD32, SWAP };  // every other byte; every other word; the bytes of a word changed round
@@ -146,9 +147,9 @@ bool unpack(FILE* f, const entry& e, const part& q, uint8_t* to, void (*progress
 }
 }  // namespace
 
-const char* load_roms(const char* folder, roms& r, void (*progress)(int)) {
-    static char text[160], path[256], best[256];
-    entry e[N] = {};
+// The set's files in the zips of the folder: 0, or what is missing
+static const char* find_zip(const char* folder, char* best, entry* e) {
+    static char text[160], path[256];
     int most = 0;
     if (DIR* d = opendir(folder)) {
         while (dirent* x = readdir(d)) {
@@ -160,7 +161,7 @@ const char* load_roms(const char* folder, roms& r, void (*progress)(int)) {
             entry t[N] = {};
             const int n = look(f, t);
             fclose(f);
-            if (n > most) most = n, memcpy(e, t, sizeof e), strcpy(best, path);
+            if (n > most) most = n, memcpy(e, t, sizeof t), strcpy(best, path);
         }
         closedir(d);
     }
@@ -174,10 +175,80 @@ const char* load_roms(const char* folder, roms& r, void (*progress)(int)) {
                 return text;
             }
     }
+    return nullptr;
+}
+
+// ---- little memory: everything goes to vf.dat first, in pieces of at most 4 MB
+namespace {
+constexpr store::part PART[WHERES] = {store::ROMX,  store::ROM0, store::BANKS, store::POLYGONS,
+                                      store::SOUND, store::PCM1, store::PCM2};
+const char* make_store(const char* folder, void (*progress)(int)) {
+    static char zip[256], to[300];
+    static entry e[N];
+    if (const char* why = find_zip(folder, zip, e)) return why;
+    snprintf(to, sizeof to, "%s/vf.dat", folder);
+    FILE *f = fopen(zip, "rb"), *o = fopen(to, "wb");
+    enum { PIECE = 4 << 20 };
+    uint8_t* const room = static_cast<uint8_t*>(memalign(64, PIECE));
+    const char* why = !f      ? "The zip does not open."
+                      : !o    ? "vf.dat cannot be written."
+                      : !room ? "Not enough memory."
+                              : nullptr;
+    static const char head[64] = {}, magic[8] = {'V', 'F', 'P', 'S', 'P', '0', '1', 0};
+    const char* const full = "vf.dat cannot be written: it needs 30 MB on the memory stick.";
+    if (!why && fwrite(head, 1, sizeof head, o) != sizeof head) why = full;
+    uint32_t done = 0;
+    for (int p = 0; p < store::PARTS && !why; p++)
+        for (uint32_t at = 0; at < store::size[p] && !why; at += PIECE) {
+            const uint32_t n = store::size[p] - at < PIECE ? store::size[p] - at : uint32_t(PIECE);
+            for (int i = 0; i < N && !why; i++)
+                if (PART[parts[i].w] == p && (parts[i].off & ~uint32_t(PIECE - 1)) == at) {
+                    part q = parts[i];
+                    q.off -= at;
+                    if (!unpack(f, e[i], q, room, progress, done)) why = "The zip is damaged.";
+                }
+            if (!why && fwrite(room, 1, n, o) != n) why = full;
+        }
+    // (the mark that it is complete comes last)
+    if (!why && (fseek(o, 0, SEEK_SET) || fwrite(magic, 1, sizeof magic, o) != sizeof magic)) why = full;
+    if (o && fclose(o) && !why) why = full;
+    if (f) fclose(f);
+    free(room);
+    if (why && o) remove(to);
+    return why;
+}
+const char* load_small(const char* folder, roms& r, void (*progress)(int)) {
+    if (store::open(folder)) {
+        if (const char* why = make_store(folder, progress)) return why;
+        if (const char* why = store::open(folder)) return why;
+    }
+    const auto get = [](store::part p, uint32_t n) {
+        uint8_t* const m = static_cast<uint8_t*>(memalign(64, n));
+        return m && store::read(store::place(p), m, n) ? m : nullptr;
+    };
+    r.romx = get(store::ROMX, store::size[store::ROMX]), r.rom0 = get(store::ROM0, store::size[store::ROM0]);
+    r.sndcpu = get(store::SOUND, store::size[store::SOUND]);
+    r.pcm1 = get(store::PCM1, 0x2000), r.pcm2 = get(store::PCM2, 0x2000);  // the lists of the samples
+    r.polygon_words = store::size[store::POLYGONS] / 4;
+    if (!r.romx || !r.rom0 || !r.sndcpu || !r.pcm1 || !r.pcm2 || !store::start()) return "Not enough memory.";
+    return nullptr;
+}
+}  // namespace
+
+const char* load_roms(const char* folder, roms& r, void (*progress)(int)) {
+    {  // is there room for all of it?
+        void* volatile all = malloc(44 << 20);
+        store::small = !all;
+        free(all);
+    }
+    if (store::small) return load_small(folder, r, progress);
+    static char best[256];
+    entry e[N] = {};
+    if (const char* why = find_zip(folder, best, e)) return why;
     uint8_t* mem[WHERES];
     for (int i = 0; i < WHERES; i++) {
         mem[i] = static_cast<uint8_t*>(memalign(64, sizes[i]));
-        if (!mem[i]) return "Not enough memory: this needs a PSP-2000, 3000, Go or Street.";
+        if (!mem[i]) return "Not enough memory.";
     }
     FILE* f = fopen(best, "rb");
     if (!f) return "The zip does not open.";

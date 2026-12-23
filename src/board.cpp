@@ -2,6 +2,7 @@
 #include "v60jit.h"
 #include <cmath>
 #include <malloc.h>
+#include "store.h"
 #include <algorithm>
 
 float sin_table[65536];
@@ -38,7 +39,21 @@ model1::model1(const roms& r) : m_rom(r) {
 }
 
 void model1::bank_set(uint32_t n) {
-    for (int i = 0; i < 16; i++) rd[0x10 + i] = m_rom.banks + (n & 3) * 0x100000 - 0x100000;
+    m_bank = n & 3;
+    for (uint32_t i = 0; i < 16; i++)
+        if (!store::small)
+            rd[0x10 + i] = m_rom.banks + m_bank * 0x100000 - 0x100000;
+        else {  // (a page that is not here is fetched when it is first read: slow_read16)
+            uint8_t* const p = store::bank_here(m_bank << 4 | i);
+            rd[0x10 + i] = p ? p - (0x100000 + (i << 16)) : nullptr;
+        }
+}
+uint16_t model1::bank_read(uint32_t a) {
+    const uint32_t i = a >> 16 & 15;
+    store::bank_page(m_bank << 4 | i);
+    bank_set(m_bank);  // (another page may have gone for it)
+    const uint8_t* const p = rd[0x10 + i] + a;
+    return uint16_t(p[0] | p[1] << 8);
 }
 
 void model1::reset() {
@@ -205,6 +220,7 @@ void model1::copy(uint32_t to, uint32_t from, uint32_t n) {
 }
 
 uint16_t model1::slow_read16(uint32_t a) {
+    if (store::small && a >= 0x100000 && a < 0x200000) return bank_read(a);
     switch (a >> 16) {
     case 0x68: return a < 0x680002 ? m_listctl[0] | 0x30 : a < 0x680004 ? m_listctl[1] : 0xffff;
     case 0x90: return a < 0x904000 ? m_paletteram16[(a - 0x900000) >> 1] : 0xffff;
@@ -367,6 +383,7 @@ void model1::run_frame() {
     }
     m_listctl[0] = listctl_now();
     m_frame++;
+    if (store::small && !(m_frame & 255)) store::bank_age(), bank_set(m_bank);
 }
 
 // ---- settings: "SEGA" in words 0-1, a CRC-16 (XMODEM) of words 8-63 in word 4, the coin setting in word 8's high byte

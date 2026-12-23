@@ -19,7 +19,8 @@ struct pcm_chip {
         uint32_t lfo_phase;
         int gl, gr;  // the gains at the end of the last piece
     };
-    const uint8_t* rom;
+    const uint8_t* rom;  // all of the samples, or with little memory only their list (the first 8 KB)
+    int number = 0;      // which chip: for store.h
     int bank = 0;
     voice v[VOICES];
     int cur = -1, reg = 0;
@@ -37,7 +38,7 @@ struct pcm_chip {
     void write_slot(voice& x, int r, uint8_t d);
     void retrigger(voice& x);
     void rates(voice& x);
-    uint8_t byte(uint32_t a) const {
+    uint8_t byte(uint32_t a) const {  // of the list of samples
         a &= 0x3fffff;
         return rom[a < 0x100000 ? a : uint32_t(bank) * 0x100000 + (a & 0xfffff)];
     }

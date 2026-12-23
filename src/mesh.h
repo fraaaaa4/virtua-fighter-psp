@@ -22,6 +22,7 @@ struct model {
 };
 void start();
 // null: not made yet, and no more time for it in this picture
+const model* find(uint32_t at, int n, uint32_t tex);  // one that is ready, or 0
 const model* get(const uint32_t* poly, uint32_t at, int n, uint32_t tex, const uint16_t* colour, int& budget);
 void forget();  // its colours changed
 extern int bytes, made;

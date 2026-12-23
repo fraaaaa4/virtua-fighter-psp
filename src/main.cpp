@@ -17,6 +17,7 @@
 #include "board.h"
 #include "v60jit.h"
 #include "roms.h"
+#include "store.h"
 #include "video.h"
 #include "ge.h"
 #include "sound.h"
@@ -53,11 +54,14 @@ static uint8_t *board, *tiles, *snd;
 static video::memory* shapes;
 static bool have;
 constexpr unsigned TILES = 0x80000;
-static void keep(const model1& b) {
-    have = false;
+static void room(const model1& b) {
     if (!board)
         board = static_cast<uint8_t*>(memalign(64, sizeof b)), tiles = static_cast<uint8_t*>(memalign(64, TILES)),
-        snd = static_cast<uint8_t*>(memalign(64, sound::state_bytes()));
+        snd = static_cast<uint8_t*>(memalign(64, sound::state_bytes())), shapes = video::remember(shapes);
+}
+static void keep(const model1& b) {
+    have = false;
+    room(b);
     if (!board || !tiles || !snd || !(shapes = video::remember(shapes))) return;
     memcpy(board, static_cast<const void*>(&b), sizeof b), memcpy(tiles, b.m_char_ram, TILES), sound::save_state(snd);
     have = true;
@@ -191,7 +195,10 @@ static void progress(int p) {
     static int last = -1;
     if (p == last) return;
     last = p;
-    pspDebugScreenSetXY(20, 16), pspDebugScreenPrintf("Reading vf.zip ... %d%%", p);
+    if (store::small)
+        pspDebugScreenSetXY(8, 16), pspDebugScreenPrintf("The first time only: making vf.dat from vf.zip ... %d%%", p);
+    else
+        pspDebugScreenSetXY(20, 16), pspDebugScreenPrintf("Reading vf.zip ... %d%%", p);
 }
 
 static void stop(const char* why) {
@@ -263,6 +270,17 @@ int main(int argc, char** argv) {
 #endif
     static model1* b = new model1(r);
     video::start(*b);
+    if (store::small) {
+        back_then::room(*b);  // (now, while there is room)
+#ifdef VF_LOG
+        const struct mallinfo mi = mallinfo();
+        void* most = nullptr;
+        int left = 8 << 20;
+        while (left && !(most = malloc(size_t(left)))) left -= 16384;
+        free(most),
+            printf("small memory: in use %d KB, largest free piece %d KB\n", int(mi.uordblks >> 10), left >> 10);
+#endif
+    }
     {
         extern const uint32_t code_map[];
         extern const int code_map_size;
@@ -285,6 +303,8 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 2; i++)
         lists[i] = static_cast<uint32_t*>(memalign(64, video::LIST_WORDS * 4)),
         verts[i] = static_cast<uint8_t*>(memalign(64, video::VERT_BYTES));
+    if (!lists[1] || !verts[0] || !verts[1])
+        stop("Not enough memory. Are plugins in use? Switch them off and try again.");
     base_state();
     pspDebugScreenInitEx(reinterpret_cast<void*>(0x44000000), PSP_DISPLAY_PIXEL_FORMAT_5551, 0);
     pspDebugScreenEnableBackColor(1);
@@ -300,6 +320,8 @@ int main(int argc, char** argv) {
     for (int n = 0; !leaving; n++) {
         const uint32_t w0 = now_us();
         sceKernelWaitSema(screen::room, 1, nullptr);  // picture n - 2 is on the screen
+        if (!(n & 63) && scePowerGetCpuClockFrequencyInt() < 333)
+            scePowerSetClockFrequency(333, 333, 166);  // (the console has slept)
         SceCtrlData c;
         sceCtrlPeekBufferPositive(&c, 1);
         const uint32_t k = c.Buttons, pressed = k & ~was;
@@ -358,7 +380,14 @@ int main(int argc, char** argv) {
                                   PSP_CTRL_CROSS,
                                   PSP_CTRL_SQUARE};  // (TYPE B: guard, punch, kick from the left, as on the cabinet)
         if (k & (punch[menu::set.type] | PSP_CTRL_TRIANGLE | PSP_CTRL_RTRIGGER)) p1 &= uint8_t(~1);
-        if (scene == 7 && k & PSP_CTRL_START) p1 &= uint8_t(~1);
+        // Start takes the fighter only when it is pressed anew while the choice is on the screen: the press that began
+        // the game is still held when the choice appears.
+        static int choosing = 0;  // fields the choice has been on the screen
+        static bool takes = false;
+        choosing = scene == 7 ? choosing + 1 : 0;
+        if (choosing > 30 && pressed & PSP_CTRL_START) takes = true;
+        if (!choosing || !(k & PSP_CTRL_START)) takes = false;
+        if (takes) p1 &= uint8_t(~1);
         if (k & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) p1 &= uint8_t(~2);  // kick
         if (k & (guard[menu::set.type] | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) p1 &= uint8_t(~4);
         static bool let_go;
@@ -370,6 +399,9 @@ int main(int argc, char** argv) {
         b->m_inputs[0] = in0, b->m_inputs[1] = p1;
 
         const uint32_t t0 = now_us();
+#ifdef VF_SLOW
+        const int waited = store::waited_us;
+#endif
         if (!paused) b->run_frame();
 #ifdef VF_CHEAT  // (to see every stage soon)
         {
@@ -395,7 +427,8 @@ int main(int argc, char** argv) {
         sceKernelDcacheWritebackRange(l, unsigned(gl - l) * 4 + 64),
             sceKernelDcacheWritebackRange(verts[n & 1], unsigned(vb) + 64);
 #ifdef VF_SLOW  // (the emulator at the pace of a real console, for tests)
-        for (const uint32_t to = now_us() + (now_us() - t0) * VF_SLOW / 100; int32_t(now_us() - to) < 0;) {}
+        for (const uint32_t to = now_us() + (now_us() - t0 - uint32_t(store::waited_us - waited)) * VF_SLOW / 100;
+             int32_t(now_us() - to) < 0;) {}
 #endif
         const uint32_t t2 = now_us();
         screen::sent = t2;
@@ -419,8 +452,9 @@ int main(int argc, char** argv) {
         {
             static int was;
             if (screen::late != was)
-                was = screen::late, printf("LATE at %d: work %.1f board %.1f, models made %d\n", n, (t2 - t0) / 1000.0f,
-                                           (t1 - t0) / 1000.0f, mesh::made);
+                was = screen::late,
+                printf("LATE at %d: work %.1f board %.1f, models made %d, read %d longest %d\n", n, (t2 - t0) / 1000.0f,
+                       (t1 - t0) / 1000.0f, mesh::made, store::reads, store::longest_us);
         }
         if (n % 60 == 0)
             printf("AT %d fps %d late %d board %.1f picture %.1f sound %.1f free %.1f chip %.1f longest %.1f\n", n,

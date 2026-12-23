@@ -161,7 +161,7 @@ void load_state(const void* from) {
 
 void board_start(model1& m) {
     snd_rom = m.m_rom.sndcpu, snd_ram = ram;
-    chip[0].start(m.m_rom.pcm1), chip[1].start(m.m_rom.pcm2);
+    chip[0].start(m.m_rom.pcm1), chip[1].start(m.m_rom.pcm2), chip[1].number = 1;
     fm.left[0] = fm.left[1] = -1;
     m68k_init(), m68k_set_cpu_type(M68K_CPU_TYPE_68000), m68k_pulse_reset();
     m.on_sound_byte = [](uint8_t v) { to_us.put(v); };

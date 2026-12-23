@@ -116,6 +116,8 @@ class model1 : public v60_bus {
     uint16_t slow_read16(uint32_t a);
     void slow_write16(uint32_t a, uint16_t v, uint16_t mask);
     void bank_set(uint32_t base);
+    uint16_t bank_read(uint32_t a);  // from a page that was not at hand
+    uint32_t m_bank = 0;
     uint8_t io_board_r(int index);
     void io_board_w(int index, uint8_t data);
     void uart_write(uint8_t v);

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <malloc.h>
+#include "store.h"
 #include <algorithm>
 #ifdef __PSP__
 #include <psputils.h>
@@ -13,7 +14,8 @@
 namespace mesh {
 int bytes, made;
 namespace {
-enum { POOL = 5 << 20, HASH = 2048 };
+enum { HASH = 2048 };
+uint32_t POOL = 5 << 20;
 uint8_t* pool;
 uint32_t used;
 struct link {
@@ -27,7 +29,10 @@ struct vertex {
 };
 }  // namespace
 
-void start() { pool = static_cast<uint8_t*>(memalign(64, POOL)); }
+void start() {
+    if (store::small) POOL = 7 << 19;
+    pool = static_cast<uint8_t*>(memalign(64, POOL));
+}
 
 void forget() {
 #ifdef __PSP__
@@ -37,11 +42,19 @@ void forget() {
     memset(table, 0, sizeof table);
 }
 
+static unsigned slot(uint32_t at, uint32_t tex) {
+    const uint32_t key = at * 31 + tex;
+    return (key ^ key >> 11) & (HASH - 1);
+}
+const model* find(uint32_t at, int n, uint32_t tex) {
+    for (link* l = table[slot(at, tex)]; l; l = l->next)
+        if (l->m->at == at && l->m->tex == tex && l->m->n >= n) return l->m;
+    return nullptr;
+}
 const model* get(const uint32_t* poly, uint32_t at, int n, uint32_t tex, const uint16_t* colour, int& budget) {
     const uint32_t key = at * 31 + tex;
-    link*& head = table[(key ^ key >> 11) & (HASH - 1)];
-    for (link* l = head; l; l = l->next)
-        if (l->m->at == at && l->m->tex == tex && l->m->n >= n) return l->m;
+    link*& head = table[slot(at, tex)];
+    if (const model* m = find(at, n, tex)) return m;
     if (budget < n) return nullptr;
     if (used + 4096 + uint32_t(n) * 80 > POOL) forget();
     budget -= n + 8;

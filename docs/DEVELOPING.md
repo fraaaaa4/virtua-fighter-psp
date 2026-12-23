@@ -16,6 +16,8 @@ chips are not imitated dot by dot: their lists are drawn with the PSP's graphics
 | `src/board.cpp`, `board.h` | the main board: memory, interrupts, timers, the line to the sound board |
 | `src/v60jit.cpp` | the V60 translator |
 | `src/code_map.cpp` | at which addresses the program can be entered (addresses only) |
+| `src/roms.cpp` | reads the player's zip; on a PSP 1000 makes `vf.dat` from it |
+| `src/store.cpp` | the PSP 1000: pages of `vf.dat` |
 | `src/tgp.cpp`, `tgp_list.inc` | the coprocessor's functions |
 | `src/video.cpp` | reads the display lists, writes the graphics chip's commands |
 | `src/mesh.cpp` | the game's models made ready for the graphics chip, once each |
@@ -68,12 +70,28 @@ Switches for `make EXTRA=...`: `-DVF_LOG` prints the numbers and the late pictur
 last longer (an emulator at about a real console's pace), `-DVF_CHECK` compares the vector unit's results with plain C
 at the start.
 
+## The PSP 1000
+
+It leaves a program 24 MB; the game's data alone are 29.5. `load_roms()` tries whether there is room for everything. If not, `store::small` is set, and
+three parts stay in `vf.dat`: the models' points, the banks of the V60's data (mostly the fighters' moves) and the samples.
+
+- **Models**: `store::polygons()` waits until the piece is there. A model is read once and then kept, made ready, by `mesh.cpp`.
+- **Banks**: the V60 finds no memory at a page that is not here (`rd[]` is 0) and asks the board, which fetches it: `bank_read()`. All the pages the
+  game is known to use are read at the start (`used_banks`), so in practice this does not happen.
+- **Samples**: the sound's thread never waits. `store::samples_here()` asks another thread for the page, and the voice begins a few milliseconds later. What
+  a voice is going to need is asked for well before.
+
+The other pools are smaller too: `POOL` in `mesh.cpp`, `CODE_BYTES_SMALL` in `v60jit.cpp`. About half a megabyte is left over. `host/small.cpp` plays the same
+random game with and without all this and prints a line for each field: the two have to be equal, but for the pictures just after the pool of models was full.
+
+In the emulator set MEMSIZE to 0 in `PARAM.SFO` to have a PSP 1000's memory, and build with `-DVF_SLOW_STICK=1500` for a memory stick that takes its time.
+
 ## What a real PSP does and an emulator does not
 
 Each of these has cost somebody an evening. PPSSPP runs a program that breaks these rules; the console stops.
 
 - **Sums without a result.** A new thread traps on division by zero, overflow and invalid floating point operations.
-  `no_traps()` in `main.cpp` switches that off, in `main` and in every thread that calculates.
+  `ctc1 $0, $31` at the beginning of `main` switches that off, in `main` and in every thread that calculates.
 - **The vector unit** may only be used by threads made with `THREAD_ATTR_VFPU`.
 - **Stacks.** The stack pointer has to stay inside the stack the thread was made with. A second stack for a coroutine
   is a piece of the thread's own (a local array in `main`), never memory from `malloc`.
@@ -84,7 +102,7 @@ Each of these has cost somebody an evening. PPSSPP runs a program that breaks th
 - **The caches.** The graphics chip and the sound read memory, not the processor's cache:
   `sceKernelDcacheWritebackRange` before they are given something. What the processor writes to the video memory goes
   through 0x44000000, past the cache.
-- **Sleep.** After it the clock is back at its default speed and the video memory is lost: see `on_power` and
-  `gfx::lost()`.
-- **Speed.** An emulator says nothing about it. Press Select on the console: `game`, `sound` and `picture` are
+- **Sleep.** After it the clock is back at its default speed (`main.cpp` looks every 64 fields), and files that were
+  open have to be opened again (`store.cpp`).
+- **Speed.** An emulator says nothing about it. Press Select on the console: `board`, `sound` and `picture` are
   milliseconds of the 16.7 a field has, `late` counts the pictures left out in the last second.

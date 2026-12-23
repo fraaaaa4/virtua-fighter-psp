@@ -2,6 +2,7 @@
 // envelopes' rates, the level and pan curves. Mixed in pieces of 32 samples straight at 44100, gains gliding across
 // each.
 #include "pcm.h"
+#include "store.h"
 #include <cmath>
 #include <cstring>
 #include <algorithm>
@@ -146,9 +147,22 @@ void pcm_chip::mix(int32_t* out, int total) {
     for (voice& x : v) {
         if (!x.playing) continue;
         const uint32_t a = x.start;
-        const uint8_t* const base = rom + (a < 0x100000 ? a : uint32_t(bank) * 0x100000 + (a & 0xfffff));
+        const uint32_t from = a < 0x100000 ? a : uint32_t(bank) * 0x100000 + (a & 0xfffff);
+        const uint8_t* base = rom + from;
         int32_t* o = out;
         for (int done = 0; done < total && x.playing; done += PIECE, o += 2 * PIECE) {
+            // With little memory: is what this piece plays here? If not the voice waits, a few ms at a sample's
+            // beginning. Later it does not come to that: what follows is asked for well before.
+            const auto bytes = [&](uint32_t i) { return x.format & 4 ? (i >> 1) * 3 : i; };
+            if (store::small) {
+                const uint32_t i = x.offset >> 12, k = ((x.step * PIECE) >> 12) * 5 / 4 + 4, lo = i ? i - 1 : 0,
+                               hi = std::min(i + k, x.end + 1);
+                bool here = store::samples_here(number, from + bytes(lo), bytes(hi) - bytes(lo) + 3);
+                if (i + k >= x.end && x.loop < x.end)
+                    here &= store::samples_here(number, from + bytes(x.loop ? x.loop - 1 : 0), bytes(k) + 6);
+                if (!here) break;
+                if (i + 4096 < x.end) store::samples_here(number, from + bytes(i + 4096), 1);
+            }
             // ---- the envelope and the level at the end of the piece
             switch (x.state) {
             case 0:
@@ -218,6 +232,11 @@ void pcm_chip::mix(int32_t* out, int total) {
                 }
                 int n = step ? int(std::min<uint32_t>((end - off + step - 1) / step, uint32_t(left))) : left;
                 left -= n;
+                if (store::small) {
+                    const uint32_t i = off >> 12, lo = i ? (i - 1) & ~1u : 0,
+                                   hi = ((off + uint32_t(n) * step) >> 12) + 2;
+                    base = store::samples(number, from + bytes(lo), bytes(hi) - bytes(lo) + 3) - bytes(lo);
+                }
                 if (mono) {
                     const int8_t* const b = reinterpret_cast<const int8_t*>(base) - 1;
                     for (; n > 0 && off < 4096; n--, q++, off += step, gl += dl)
